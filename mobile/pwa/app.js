@@ -1,4 +1,4 @@
-const MOBILE_APP_VERSION = "0.4.4";
+const MOBILE_APP_VERSION = "0.4.5";
 const DB_NAME = "worthtrace_mobile_v3";
 const DB_VERSION = 2;
 const RECORD_STORE = "offline_records";
@@ -801,24 +801,29 @@ function isDeletedRecord(record) {
   return record.operation === "delete" || Boolean(record.deleted_at);
 }
 
-function transactionRecordsForMonth(month) {
+function recordContentKey(record) {
+  return [record.transaction_date, record.transaction_type, record.amount, record.category || "未分类", record.note || ""].join("|");
+}
+
+// 云端快照记录是权威数据，全部保留；本地记录只在云端已有完全相同内容时才算“已同步”，不再显示第二份。
+// 不能对云端记录彼此之间去重：同一天同金额同备注的两笔真实消费（如来回地铁）都是有效记录。
+function mergedTransactionRecords() {
   const dashboardRecords = (mobileDashboardSnapshot.transactionDetails || []).map((record) => ({
     ...record,
     record_kind: "transaction",
     sync_status: "synced",
     local_id: `dashboard-${record.transaction_date}-${record.transaction_type}-${record.category}-${record.amount}`
   }));
-  const mergedRecords = [...dashboardRecords, ...state.records];
-  const seen = new Set();
-  const uniqueRecords = mergedRecords.filter((record) => {
+  const dashboardKeys = new Set(dashboardRecords.map(recordContentKey));
+  return [...dashboardRecords, ...state.records.filter((record) => !dashboardKeys.has(recordContentKey(record)))];
+}
+
+function transactionRecordsForMonth(month) {
+  return mergedTransactionRecords().filter((record) => {
     if ((record.record_kind || "transaction") !== "transaction" || isDeletedRecord(record)) return false;
     if (record.transaction_type !== "income" && record.transaction_type !== "expense") return false;
-    const key = [record.transaction_date, record.transaction_type, record.amount, record.category || "未分类", record.note || ""].join("|");
-    if (seen.has(key)) return false;
-    seen.add(key);
     return String(record.transaction_date || "").slice(0, 7) === month;
   });
-  return uniqueRecords;
 }
 
 function dateFromKey(value) {
@@ -917,21 +922,7 @@ function recordsForSpendingPeriod() {
   const { start, end } = spendingPeriodBounds();
   const startKey = dateKey(start);
   const endKey = dateKey(end);
-  const dashboardRecords = (mobileDashboardSnapshot.transactionDetails || []).map((record) => ({
-    ...record,
-    record_kind: "transaction",
-    sync_status: "synced",
-    local_id: `dashboard-${record.transaction_date}-${record.transaction_type}-${record.category}-${record.amount}`
-  }));
-  const mergedRecords = [...dashboardRecords, ...state.records];
-  const seen = new Set();
-  const records = mergedRecords.filter((record) => {
-    const key = [record.transaction_date, record.transaction_type, record.amount, record.category || "未分类", record.note || ""].join("|");
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-  return records.filter((record) => {
+  return mergedTransactionRecords().filter((record) => {
     if ((record.record_kind || "transaction") !== "transaction" || isDeletedRecord(record)) return false;
     if (record.transaction_type !== state.spendingType) return false;
     const value = String(record.transaction_date || "");
